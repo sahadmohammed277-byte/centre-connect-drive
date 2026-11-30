@@ -69,7 +69,7 @@ export function useCheckin() {
     return { data, error };
   };
 
-  const endDay = async (lat: number | null, lng: number | null, gpsKm: number) => {
+  const endDay = async (lat: number | null, lng: number | null, gpsKm: number, source: string = "gps") => {
     if (!todayCheckin) return null;
     const { data, error } = await supabase
       .from("daily_checkins")
@@ -79,8 +79,9 @@ export function useCheckin() {
         checkout_lng: lng,
         gps_km: gpsKm,
         total_km: gpsKm,
+        route_km_source: source,
         status: "checked_out",
-      })
+      } as any)
       .eq("id", todayCheckin.id)
       .select()
       .single();

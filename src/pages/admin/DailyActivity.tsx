@@ -14,6 +14,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTableShell } from "@/components/admin/DataTableShell";
+import RouteMap from "@/components/admin/RouteMap";
 import { Eye, Calendar as CalendarIcon, Download } from "lucide-react";
 import { DATE_RANGE_PRESETS, getPresetDates, detectPreset, todayISO } from "@/lib/date-range";
 
@@ -254,6 +255,20 @@ export default function DailyActivityPage() {
             <DialogTitle>Day Details — {detail?.checkin_date}</DialogTitle>
           </DialogHeader>
           <div className="space-y-6">
+            {detail && (
+              <section>
+                <h3 className="text-sm font-semibold mb-2">
+                  Route map · {Number(detail.total_km ?? 0).toFixed(2)} km
+                  {detail.route_km_source === "google_roads" && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">(Google road distance)</span>
+                  )}
+                  {detail.route_km_source === "manual" && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">(entered manually)</span>
+                  )}
+                </h3>
+                <RouteMap checkin={detail} visits={detailVisits} />
+              </section>
+            )}
             <section>
               <h3 className="text-sm font-semibold mb-2">Visits ({detailVisits.length})</h3>
               {detailVisits.length === 0 ? (

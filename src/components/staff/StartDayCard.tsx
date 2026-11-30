@@ -75,6 +75,7 @@ export default function StartDayCard() {
     const manualProvided = manualKm.trim() !== "" && !Number.isNaN(manualVal);
 
     let km = 0;
+    let source: "manual" | "gps" | "google_roads" = manualProvided ? "manual" : "gps";
     if (manualProvided) {
       km = manualVal;
       console.log("[KM] Using manual entry:", km);
@@ -109,7 +110,32 @@ export default function StartDayCard() {
         if (lat != null && lng != null) points.push({ lat, lng, t: Date.now(), accuracy });
 
         km = routeDistanceKm(points);
-        console.log("[KM] Route points:", points.length, "trail:", trailPts.length, "km:", km);
+        console.log("[KM] Route points:", points.length, "trail:", trailPts.length, "GPS km:", km);
+
+        // Road-accurate KM from Google Maps (snap to roads + driving distance for gaps).
+        // Falls back to the GPS calculation above if Google isn't configured or fails.
+        setLoadingMsg("Matching your route to Google Maps roads…");
+        try {
+          const { data: road } = await supabase.functions.invoke("road-distance", {
+            body: {
+              checkin_id: todayCheckin!.id,
+              end: lat != null && lng != null ? { lat, lng, t: Date.now(), accuracy } : null,
+            },
+          });
+          if (road?.ok && typeof road.km === "number") {
+            // Sanity check: road distance can't be much shorter than GPS distance, or absurdly longer.
+            const plausible = road.km >= km * 0.8 - 0.5 && (km < 1 || road.km <= km * 3 + 5);
+            console.log("[KM] Google road km:", road.km, plausible ? "(used)" : "(rejected)", road);
+            if (plausible) {
+              km = road.km;
+              source = "google_roads";
+            }
+          } else {
+            console.log("[KM] Google road distance unavailable:", road?.reason);
+          }
+        } catch (e) {
+          console.warn("[KM] Google road distance failed:", e);
+        }
       } catch (e) {
         console.error("[KM] Route calculation failed:", e);
         km = trail.km;
@@ -123,7 +149,7 @@ export default function StartDayCard() {
 
     setLoadingMsg("Ending your day…");
     const useEnd = lat != null && accuracy != null && accuracy <= MAX_USABLE_ACCURACY_M;
-    const res = await endDay(useEnd ? lat : null, useEnd ? lng : null, km);
+    const res = await endDay(useEnd ? lat : null, useEnd ? lng : null, km, source);
     if (res?.error) setError(res.error.message || "Failed to end day");
     setLoading(false);
     setLoadingMsg("");
