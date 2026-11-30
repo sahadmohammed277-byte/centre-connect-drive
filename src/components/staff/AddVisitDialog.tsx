@@ -11,7 +11,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Database } from "@/integrations/supabase/types";
 import { toast } from "sonner";
-import { getCurrentPosition } from "@/lib/geo";
+import { getCurrentPosition, MAX_USABLE_ACCURACY_M } from "@/lib/geo";
 
 type VisitorType = Database["public"]["Enums"]["visitor_type"];
 
@@ -34,7 +34,7 @@ export default function AddVisitDialog({ checkinId, onAdded, trigger }: Props) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [gpsLoading, setGpsLoading] = useState(false);
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [coords, setCoords] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [gpsError, setGpsError] = useState("");
   const [referral, setReferral] = useState(false);
   const [nameSuggestions, setNameSuggestions] = useState<Suggestion[]>([]);
@@ -57,8 +57,9 @@ export default function AddVisitDialog({ checkinId, onAdded, trigger }: Props) {
     setGpsError("");
     try {
       const pos = await getCurrentPosition();
-      console.log("[KM] Visit GPS captured:", pos.coords.latitude, pos.coords.longitude);
-      setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      const accuracy = Math.round(pos.coords.accuracy);
+      console.log("[KM] Visit GPS captured:", pos.coords.latitude, pos.coords.longitude, "±", accuracy, "m");
+      setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy });
     } catch (err: any) {
       console.warn("[KM] Visit GPS failed:", err);
       setGpsError(err.message || "Failed to capture GPS location.");
@@ -143,8 +144,9 @@ export default function AddVisitDialog({ checkinId, onAdded, trigger }: Props) {
       contact_number: form.contact_number || null,
       purpose: form.purpose || null,
       notes: form.notes || null,
-      visit_lat: coords?.lat ?? null,
-      visit_lng: coords?.lng ?? null,
+      // A very rough fix (mobile-network only) would misplace the visit and add fake KM.
+      visit_lat: coords && coords.accuracy <= MAX_USABLE_ACCURACY_M ? coords.lat : null,
+      visit_lng: coords && coords.accuracy <= MAX_USABLE_ACCURACY_M ? coords.lng : null,
       checkin_time: new Date().toISOString(),
       checkout_time: new Date().toISOString(),
     });
@@ -204,10 +206,18 @@ export default function AddVisitDialog({ checkinId, onAdded, trigger }: Props) {
               <MapPin className="h-4 w-4" /> Location{" "}
               <span className="text-muted-foreground text-xs font-normal">(optional)</span>
             </Label>
-            {coords ? (
-              <p className="text-xs text-success font-medium">
-                ✓ Captured: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
-              </p>
+            {gpsLoading ? (
+              <p className="text-xs text-muted-foreground">Getting a precise GPS fix… (up to 20 seconds)</p>
+            ) : coords ? (
+              coords.accuracy <= MAX_USABLE_ACCURACY_M ? (
+                <p className="text-xs text-success font-medium">
+                  ✓ Captured: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)} (±{coords.accuracy} m)
+                </p>
+              ) : (
+                <p className="text-xs text-amber-700">
+                  GPS is weak here (±{coords.accuracy} m), so this location won't be saved. Step outside or near a window and tap Recapture.
+                </p>
+              )
             ) : (
               <p className="text-xs text-muted-foreground">Tap to record where this visit happened.</p>
             )}

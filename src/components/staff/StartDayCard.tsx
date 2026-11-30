@@ -3,13 +3,19 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MapPin, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
+import { MapPin, Loader2, AlertCircle, CheckCircle2, Navigation } from "lucide-react";
 import { useCheckin } from "@/hooks/useCheckin";
-import { getCurrentPosition, distanceKm } from "@/lib/geo";
+import { useAuth } from "@/contexts/AuthContext";
+import { useLocationTrail, fetchTrail } from "@/hooks/useLocationTrail";
+import { getCurrentPosition, routeDistanceKm, MAX_USABLE_ACCURACY_M, type TrackPoint } from "@/lib/geo";
 
 export default function StartDayCard() {
   const { todayCheckin, startDay, endDay } = useCheckin();
+  const { user } = useAuth();
+  const dayActive = todayCheckin?.status === "checked_in";
+  const { status: trail, flush } = useLocationTrail(todayCheckin?.id, user?.id, !!dayActive);
   const [loading, setLoading] = useState(false);
+  const [loadingMsg, setLoadingMsg] = useState("");
   const [error, setError] = useState("");
   const [gpsDenied, setGpsDenied] = useState(false);
   const [manualKm, setManualKm] = useState<string>("");
@@ -27,35 +33,42 @@ export default function StartDayCard() {
       .catch(() => {});
   }, []);
 
-  const tryGetPosition = async (): Promise<{ lat: number | null; lng: number | null }> => {
+  const tryGetPosition = async (): Promise<{ lat: number | null; lng: number | null; accuracy: number | null }> => {
+    setLoadingMsg("Getting your GPS location…");
     try {
       const pos = await getCurrentPosition();
-      console.log("[KM] GPS captured:", pos.coords.latitude, pos.coords.longitude, "accuracy:", pos.coords.accuracy, "m");
+      const accuracy = Math.round(pos.coords.accuracy);
+      console.log("[KM] GPS captured:", pos.coords.latitude, pos.coords.longitude, "accuracy:", accuracy, "m");
       setGpsDenied(false);
-      return { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      return { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy };
     } catch (err: any) {
       console.warn("[KM] GPS capture failed:", err);
-      setGpsDenied(true);
-      setError(err?.message || "Location unavailable. Open the app in a new browser tab and allow location access.");
-      return { lat: null, lng: null };
+      if (err?.kind === "denied") setGpsDenied(true);
+      setError(err?.message || "Location unavailable.");
+      return { lat: null, lng: null, accuracy: null };
     }
   };
 
   const handleStartDay = async () => {
     setLoading(true);
     setError("");
-    const { lat, lng } = await tryGetPosition();
-    const res = await startDay(lat, lng);
+    const { lat, lng, accuracy } = await tryGetPosition();
+    // A very rough fix would put the start point in the wrong place and add fake KM.
+    const usable = accuracy != null && accuracy <= MAX_USABLE_ACCURACY_M;
+    if (lat != null && !usable) {
+      setError(`GPS is weak right now (±${accuracy} m), so the start point wasn't saved. Your route will still be recorded once the signal improves.`);
+    }
+    setLoadingMsg("Starting your day…");
+    const res = await startDay(usable ? lat : null, usable ? lng : null);
     if (res?.error) setError(res.error.message || "Failed to start day");
     setLoading(false);
+    setLoadingMsg("");
   };
 
   const handleEndDay = async () => {
     setLoading(true);
     setError("");
-    const { lat, lng } = await tryGetPosition();
-    const checkinLat = todayCheckin?.checkin_lat;
-    const checkinLng = todayCheckin?.checkin_lng;
+    const { lat, lng, accuracy } = await tryGetPosition();
 
     // Manual override — use entered value when provided / when GPS unavailable.
     const manualVal = parseFloat(manualKm);
@@ -66,36 +79,40 @@ export default function StartDayCard() {
       km = manualVal;
       console.log("[KM] Using manual entry:", km);
     } else {
+      setLoadingMsg("Calculating today's distance…");
       try {
+        await flush(); // upload any points still waiting on the phone
         const { supabase } = await import("@/integrations/supabase/client");
-        const { data: visits } = await supabase
-          .from("visits")
-          .select("visit_lat, visit_lng, checkin_time, created_at")
-          .eq("checkin_id", todayCheckin!.id)
-          .order("checkin_time", { ascending: true });
-        const path: { lat: number; lng: number }[] = [];
-        if (checkinLat != null && checkinLng != null) path.push({ lat: checkinLat, lng: checkinLng });
+        const [{ data: visits }, trailPts] = await Promise.all([
+          supabase
+            .from("visits")
+            .select("visit_lat, visit_lng, checkin_time, created_at")
+            .eq("checkin_id", todayCheckin!.id),
+          fetchTrail(todayCheckin!.id),
+        ]);
+
+        // Merge every known position of the day in time order:
+        // start point + continuous route + each visit + end point.
+        const points: TrackPoint[] = [...trailPts];
+        if (todayCheckin?.checkin_lat != null && todayCheckin?.checkin_lng != null) {
+          points.push({
+            lat: todayCheckin.checkin_lat,
+            lng: todayCheckin.checkin_lng,
+            t: new Date(todayCheckin.checkin_time || Date.now()).getTime(),
+          });
+        }
         (visits || []).forEach((v: any) => {
           if (v.visit_lat != null && v.visit_lng != null) {
-            const last = path[path.length - 1];
-            // Skip duplicate / near-duplicate points (<10m) to avoid noise.
-            if (!last || distanceKm(last.lat, last.lng, v.visit_lat, v.visit_lng) > 0.01) {
-              path.push({ lat: v.visit_lat, lng: v.visit_lng });
-            }
+            points.push({ lat: v.visit_lat, lng: v.visit_lng, t: new Date(v.checkin_time || v.created_at).getTime() });
           }
         });
-        if (lat != null && lng != null) path.push({ lat, lng });
-        console.log("[KM] Path waypoints:", path.length, path);
-        for (let i = 1; i < path.length; i++) {
-          const seg = distanceKm(path[i - 1].lat, path[i - 1].lng, path[i].lat, path[i].lng);
-          console.log(`[KM] Segment ${i}: ${seg} km`);
-          km += seg;
-        }
+        if (lat != null && lng != null) points.push({ lat, lng, t: Date.now(), accuracy });
+
+        km = routeDistanceKm(points);
+        console.log("[KM] Route points:", points.length, "trail:", trailPts.length, "km:", km);
       } catch (e) {
-        console.error("[KM] Path calculation failed:", e);
-        if (lat != null && lng != null && checkinLat != null && checkinLng != null) {
-          km = distanceKm(checkinLat, checkinLng, lat, lng);
-        }
+        console.error("[KM] Route calculation failed:", e);
+        km = trail.km;
       }
     }
 
@@ -104,10 +121,15 @@ export default function StartDayCard() {
     km = Math.round(km * 100) / 100;
     console.log("[KM] Final total_km:", km);
 
-    const res = await endDay(lat, lng, km);
+    setLoadingMsg("Ending your day…");
+    const useEnd = lat != null && accuracy != null && accuracy <= MAX_USABLE_ACCURACY_M;
+    const res = await endDay(useEnd ? lat : null, useEnd ? lng : null, km);
     if (res?.error) setError(res.error.message || "Failed to end day");
     setLoading(false);
+    setLoadingMsg("");
   };
+
+  const lastFixAgo = trail.lastFixAt ? Math.max(0, Math.round((Date.now() - trail.lastFixAt) / 60000)) : null;
 
   if (!todayCheckin) {
     return (
@@ -136,7 +158,7 @@ export default function StartDayCard() {
           )}
           <Button onClick={handleStartDay} disabled={loading} className="w-full" size="lg">
             {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <MapPin className="h-4 w-4 mr-2" />}
-            {loading ? "Starting..." : "Start Day"}
+            {loading ? loadingMsg || "Starting..." : "Start Day"}
           </Button>
         </CardContent>
       </Card>
@@ -156,6 +178,38 @@ export default function StartDayCard() {
           <p className="text-sm text-muted-foreground">
             Checked in at {new Date(todayCheckin.checkin_time!).toLocaleTimeString()}
           </p>
+          <div
+            className={`rounded-lg p-3 text-xs space-y-1 ${
+              trail.state === "tracking"
+                ? "bg-primary/5 border border-primary/20"
+                : trail.state === "blocked" || trail.state === "error"
+                ? "bg-destructive/10 text-destructive"
+                : "bg-muted"
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              {trail.state === "waiting" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Navigation className="h-3.5 w-3.5" />
+              )}
+              {trail.state === "tracking" && "Route tracking on"}
+              {trail.state === "waiting" && "Waiting for GPS signal…"}
+              {trail.state === "blocked" && "Route tracking blocked"}
+              {trail.state === "error" && "GPS unavailable"}
+              {trail.state === "off" && "Route tracking off"}
+            </div>
+            {trail.state === "tracking" && (
+              <div className="text-muted-foreground">
+                {trail.km.toFixed(2)} km recorded · {trail.points} points
+                {trail.lastAccuracy != null && <> · accuracy ±{trail.lastAccuracy} m</>}
+                {trail.lastAccuracy != null && trail.lastAccuracy > MAX_USABLE_ACCURACY_M && <> (too weak, not recorded)</>}
+                {lastFixAgo != null && lastFixAgo > 0 && <> · last fix {lastFixAgo} min ago</>}
+              </div>
+            )}
+            {trail.message && <div>{trail.message}</div>}
+            <div className="text-muted-foreground">Keep this page open while travelling for the most accurate KM.</div>
+          </div>
           {gpsDenied && (
             <div className="flex items-start gap-2 text-xs text-amber-700 bg-amber-50 p-2 rounded-lg">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
@@ -186,7 +240,7 @@ export default function StartDayCard() {
           )}
           <Button onClick={handleEndDay} disabled={loading} variant="outline" className="w-full">
             {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-            End Day
+            {loading ? loadingMsg || "Ending..." : "End Day"}
           </Button>
         </CardContent>
       </Card>
