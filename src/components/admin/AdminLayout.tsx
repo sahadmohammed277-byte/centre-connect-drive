@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 
 const items = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/admin/reports", label: "Reports", icon: FileBarChart },
+  { to: "/admin/reports", label: "Visit", icon: FileBarChart },
   { to: "/admin/performance", label: "Performance", icon: BarChart3 },
   { to: "/admin/referrals", label: "Referrals", icon: HeartHandshake },
   { to: "/admin/monthly-activities", label: "Monthly Activities", icon: CalendarClock },
