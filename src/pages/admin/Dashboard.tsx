@@ -92,7 +92,7 @@ export default function AdminDashboardPage() {
     setLoading(true);
     const from = fromDate || todayStr();
     const to = toDate || fromDate || todayStr();
-    const [centresRes, profilesRes, checkinsRes, visitsRes, procRes, s] = await Promise.all([
+    const [centresRes, profilesRes, checkinsRes, visitsRes, procRes, s, rolesRes] = await Promise.all([
       supabase.from("centres").select("*").order("name"),
       supabase.from("profiles").select("*"),
       supabase.from("daily_checkins").select("*").gte("checkin_date", from).lte("checkin_date", to),
@@ -103,8 +103,15 @@ export default function AdminDashboardPage() {
         .gte("procedure_date", from)
         .lte("procedure_date", to),
       fetchSettings(),
+      supabase.from("user_roles").select("user_id, role"),
     ]);
     setSettings(s);
+
+    // Only field staff count on the dashboard — admins' own check-ins/visits are excluded.
+    const adminIds = new Set(
+      ((rolesRes.data as any[]) || []).filter((r) => r.role === "admin").map((r) => r.user_id)
+    );
+    const staffProfiles = ((profilesRes.data as any[]) || []).filter((p) => !adminIds.has(p.user_id));
     setCentres(centresRes.data || []);
 
     const procsByUser = new Map<string, any[]>();
@@ -114,7 +121,7 @@ export default function AdminDashboardPage() {
       procsByUser.set(r.user_id, arr);
     });
 
-    const built: Row[] = (profilesRes.data || []).map((p: any) => {
+    const built: Row[] = staffProfiles.map((p: any) => {
       const checkin = (checkinsRes.data || []).find((c: any) => c.user_id === p.user_id);
       const centre = (centresRes.data || []).find((c: any) => c.id === p.centre_id);
       const userVisits = (visitsRes.data || []).filter((v: any) => v.user_id === p.user_id);
@@ -139,7 +146,7 @@ export default function AdminDashboardPage() {
 
     const docMap = new Map<string, number>();
     ((visitsRes.data as any[]) || [])
-      .filter((v) => v.visitor_type === "doctor")
+      .filter((v) => v.visitor_type === "doctor" && !adminIds.has(v.user_id))
       .forEach((v) => {
         const name = (v.doctor_name || v.visitor_name || "Unknown").trim();
         docMap.set(name, (docMap.get(name) || 0) + 1);
